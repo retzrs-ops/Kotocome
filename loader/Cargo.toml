@@ -1,0 +1,10 @@
+[package]
+name = "kotocome-loader"
+version = "0.2.0"
+edition = "2021"
+description = "コトコメの入口。OBS に読み込まれ、中身（kotocome_core.dll）を開いたまま入れ替える"
+
+[lib]
+name = "kotocome"
+path = "src/lib.rs"
+crate-type = ["cdylib"]

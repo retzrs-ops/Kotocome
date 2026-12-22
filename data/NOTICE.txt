@@ -1,0 +1,21 @@
+﻿コトコメに入っている声のデータについて
+
+■ voices/gh_v1（読み上げの声）
+chibi-tts（https://github.com/simulacra-inc/chibi-tts、Apache-2.0、Simulacra 社）の小さいモデルに、声 g・gh を足した物です。
+声 g・gh は、実在の人の録音ではありません。文章の説明から作った合成音声を元にしています。
+学習に使われた物:
+  - Irodori-TTS（https://huggingface.co/Aratako/Irodori-TTS-v4.1-Small ほか、MIT、Aratako）
+  - Semantic-DACVAE-Japanese-32dim（MIT、Aratako。元の DACVAE は Apache-2.0、Meta）
+  - japanese-hubert-base-phoneme-ctc-v4（Apache-2.0）、torchfcpe（MIT）、Qwen3-ASR-1.7B（Apache-2.0）
+  - Haqumei（Apache-2.0。辞書 naist-jdic・UniDic・Open JTalk は BSD-3-Clause）
+  - chibi-tts corpus（CC0-1.0）
+
+■ yomi（読みとアクセントを決めるモデル）
+chibi-yomi（https://github.com/simulacra-inc/chibi-yomi、Apache-2.0、Simulacra 社）。
+事前学習に日本語版 Wikipedia（CC BY-SA 4.0）、Haqumei（Apache-2.0）の読みを使っています。
+
+くわしい出どころは、それぞれのフォルダの config.json にあります。
+
+■ 使う時のお願い
+読み上げの音声は AI による合成です。元のモデル（Irodori-TTS）の方針にならい、
+本人の同意のない声のまね・なりすまし、人をだます目的、偽の情報を広める目的には使わないでください。

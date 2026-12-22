@@ -1,0 +1,30 @@
+[package]
+name = "kotocome"
+version = "0.2.1"
+edition = "2021"
+description = "OBS のコメント表示・コメントした人の一覧・読み上げ（chibi-tts）"
+license = "GPL-2.0-or-later"
+
+[workspace]
+members = ["loader"]
+
+[lib]
+name = "kotocome_core"
+crate-type = ["cdylib"]
+
+[[bin]]
+name = "kotocome-try"
+path = "src/bin/try.rs"
+
+[dependencies]
+serde_json = "1"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+gemm = "0.19"
+rustfft = "6"
+unicode-normalization = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
