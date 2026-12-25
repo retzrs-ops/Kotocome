@@ -4,9 +4,12 @@
 mod abi;
 mod chat;
 mod draw;
+mod emoji;
 mod hub;
 mod obs;
+mod pic;
 mod speak;
+mod theme;
 mod view;
 mod voice;
 mod words;

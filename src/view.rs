@@ -1,6 +1,8 @@
 //! 映像のソース2つ：コメントの表示と、コメントした人の一覧。
 use crate::draw::{self, Image, Row, Style};
 use crate::hub;
+use crate::pic;
+use crate::theme;
 use crate::abi::KindApi;
 use crate::obs::{self, Data, Prop, Props, Source, Texture};
 use std::ffi::c_void;
@@ -49,6 +51,8 @@ struct Inner {
     items: Vec<Item>,
     /// 段ごとの、次の物を入れてよくなる時刻
     lanes: Vec<f64>,
+    /// 最後に見た、絵文字の画像の取れた数（取れたら描き直す）
+    pics_seen: u64,
 }
 
 /// 流れている1件。
@@ -86,6 +90,63 @@ fn short(text: &str) -> String {
     text.chars().take(MAX_TEXT).chain(['…']).collect()
 }
 
+/// 画面に出す文の手入れ。チャンネル独自の絵文字の `:名前:` を `[名前]` に替える。
+/// 読み上げ用の words::clean とは別。`12:30` のような時刻や、ただのコロンは変えない。
+fn shown(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == ':' {
+            let end = (i + 1..chars.len()).find(|&j| chars[j] == ':' || chars[j].is_whitespace());
+            if let Some(j) = end {
+                let name = &chars[i + 1..j];
+                if chars[j] == ':' && is_emoji_name(name) {
+                    out.push('[');
+                    out.extend(name);
+                    out.push(']');
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// 文の中の絵文字の画像の対応（`:名前:` → `[名前]` の字と、画像の URL）。
+fn pics_of(pics: &[(String, String)]) -> Vec<(String, String)> {
+    pics.iter().map(|(label, url)| (shown(label), url.clone())).collect()
+}
+
+/// 絵文字の名前として扱う長さと字か。数字だけ（時刻など）は名前にしない。
+fn is_emoji_name(name: &[char]) -> bool {
+    !name.is_empty() && name.len() <= 32 && !name.iter().all(|c| c.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shown;
+
+    #[test]
+    fn emoji_names_become_brackets() {
+        assert_eq!(shown("こんにちは :ねこ: です"), "こんにちは [ねこ] です");
+        assert_eq!(shown(":cat:"), "[cat]");
+        assert_eq!(shown("草:grin:草"), "草[grin]草");
+    }
+
+    #[test]
+    fn plain_colons_are_kept() {
+        assert_eq!(shown("12:30 に"), "12:30 に");
+        assert_eq!(shown("3:30:45"), "3:30:45");
+        assert_eq!(shown("a:b"), "a:b");
+        assert_eq!(shown("::"), "::");
+        assert_eq!(shown("ふつうの文です"), "ふつうの文です");
+    }
+}
+
 impl View {
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
@@ -107,7 +168,23 @@ impl View {
             outline: obs::int(settings, c"outline") as i32,
             back: [back as u8, (back >> 8) as u8, (back >> 16) as u8, (back >> 24) as u8],
             bottom: self.kind == Kind::Comments,
+            panel: match obs::int(settings, c"panel") {
+                1 => draw::Panel::Chip,
+                2 => draw::Panel::Band,
+                3 => draw::Panel::Bubble,
+                _ => draw::Panel::None,
+            },
+            radius: 10,
+            strip_color: [0x1A; 3],
+            margin: 0,
+            pattern: draw::Pattern::NONE,
         };
+        // テンプレートを選んだときは、文字・色・ふち・下地・パネルの値をテンプレートのものにする
+        if self.kind == Kind::Comments {
+            if let Some(t) = theme::get(obs::int(settings, c"template")) {
+                theme::apply(&t, &mut v.style);
+            }
+        }
         obs::obs_data_release(font);
         v.show_name = obs::flag(settings, c"show_name");
         v.show_count = obs::flag(settings, c"show_count");
@@ -137,7 +214,8 @@ impl View {
                 let fresh = |e: &&hub::Entry| v.expire == 0 || now.duration_since(e.got) < Duration::from_secs(v.expire);
                 let mut rows: Vec<Row> = st.comments.iter().rev().filter(fresh).take(40).map(|e| Row {
                     name: if v.show_name { e.comment.name.clone() } else { String::new() },
-                    text: short(&e.comment.text),
+                    text: short(&shown(&e.comment.text)),
+                    pics: pics_of(&e.comment.pics),
                     ..Default::default()
                 }).collect();
                 rows.reverse();
@@ -174,8 +252,8 @@ impl View {
         v.seen = version;
         let from = v.flow_from.unwrap_or_else(Instant::now);
         let st = hub::state();
-        let mut fresh: Vec<(String, String)> = st.comments.iter().rev().take_while(|e| e.got > from).take(30).map(|e| {
-            (if v.show_name { e.comment.name.clone() } else { String::new() }, short(&e.comment.text))
+        let mut fresh: Vec<(String, String, Vec<(String, String)>)> = st.comments.iter().rev().take_while(|e| e.got > from).take(30).map(|e| {
+            (if v.show_name { e.comment.name.clone() } else { String::new() }, short(&shown(&e.comment.text)), pics_of(&e.comment.pics))
         }).collect();
         if let Some(newest) = st.comments.back() {
             v.flow_from = Some(newest.got.max(from));
@@ -187,8 +265,8 @@ impl View {
         fresh.reverse();
         let (incoming, style) = (v.incoming.clone(), v.style.clone());
         std::thread::spawn(move || {
-            for (name, text) in fresh {
-                if let Ok(Some(image)) = std::panic::catch_unwind(|| draw::render_line(&style, &name, &text)) {
+            for (name, text, pics) in fresh {
+                if let Ok(Some(image)) = std::panic::catch_unwind(|| draw::render_line(&style, &name, &text, &pics)) {
                     incoming.lock().unwrap_or_else(|e| e.into_inner()).push(image);
                 }
             }
@@ -207,14 +285,17 @@ impl View {
             return;
         }
         let version = hub::VERSION.load(Ordering::Relaxed);
-        if !(v.dirty || version != v.seen || (v.expire > 0 && v.clock >= 0.5)) {
+        // 絵文字の画像が新しく取れたときも描き直す（取れた数が変わる）
+        let pics = pic::VERSION.load(Ordering::Relaxed);
+        if !(v.dirty || version != v.seen || pics != v.pics_seen || (v.expire > 0 && v.clock >= 0.5)) {
             return;
         }
         v.clock = 0.0;
         v.seen = version;
+        v.pics_seen = pics;
         let rows = self.rows(&v);
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (&rows, &v.style).hash(&mut hasher);
+        (&rows, &v.style, pics).hash(&mut hasher);
         let signature = hasher.finish();
         if signature == v.signature && !v.dirty {
             return;
@@ -359,11 +440,13 @@ unsafe fn create(kind: Kind, settings: *mut Data, source: *mut Source) -> *mut c
                 style: Style {
                     face: String::new(), size: 32, bold: true, width: 16, height: 16, name_color: [0; 3], text_color: [255; 3],
                     outline_color: [0; 3], outline: 0, back: [0; 4], bottom: true,
+                    panel: draw::Panel::None, radius: 0, strip_color: [0; 3], margin: 0, pattern: draw::Pattern::NONE,
                 },
                 show_name: true, show_count: true, include_owner: false, show_status: true, expire: 0,
                 seen: 0, signature: 0, clock: 0.0, dirty: true, slot: Default::default(),
                 texture: std::ptr::null_mut(), texture_size: (0, 0), prev_target: None,
                 flow: false, cross: 7.0, now: 0.0, flow_from: None, incoming: Default::default(), items: vec![], lanes: vec![],
+                pics_seen: 0,
             }),
         });
         hub::attach();
@@ -440,6 +523,8 @@ unsafe fn defaults(settings: *mut Data, width: i64, height: i64, size: i64) {
     obs::obs_data_set_default_bool(settings, c"include_owner".as_ptr(), false);
     obs::obs_data_set_default_bool(settings, c"show_status".as_ptr(), true);
     obs::obs_data_set_default_int(settings, c"expire".as_ptr(), 0);
+    obs::obs_data_set_default_int(settings, c"template".as_ptr(), 0);
+    obs::obs_data_set_default_int(settings, c"panel".as_ptr(), 0);
 }
 
 unsafe extern "C" fn defaults_comments(settings: *mut Data) {
@@ -489,6 +574,18 @@ unsafe extern "C" fn properties(data: *mut c_void) -> *mut Props {
         obs::obs_property_list_add_int(list, c"右から左へ流す".as_ptr(), 1);
         obs::obs_property_list_add_int(list, c"下から積む".as_ptr(), 0);
         obs::obs_properties_add_int(p, c"cross".as_ptr(), c"流れる速さ（画面を横切る秒数）".as_ptr(), 2, 60, 1);
+        // テンプレート：選ぶと、下の文字・色・ふち・下地・パネルの値はテンプレートのものになる
+        let template = obs::obs_properties_add_list(p, c"template".as_ptr(), c"テンプレート（選ぶと下の文字・色・ふち・下地の値は使わない）".as_ptr(), obs::COMBO_TYPE_LIST, obs::COMBO_FORMAT_INT);
+        let names: Vec<std::ffi::CString> = theme::NAMES.iter().map(|n| std::ffi::CString::new(*n).unwrap_or_default()).collect();
+        for (i, name) in names.iter().enumerate() {
+            obs::obs_property_list_add_int(template, name.as_ptr(), i as i64);
+        }
+        // パネル：「自分で決める」のときの札・帯（テンプレートを選ぶとテンプレートの値）
+        let panel = obs::obs_properties_add_list(p, c"panel".as_ptr(), c"パネル（自分で決めるときだけ）".as_ptr(), obs::COMBO_TYPE_LIST, obs::COMBO_FORMAT_INT);
+        obs::obs_property_list_add_int(panel, c"なし".as_ptr(), 0);
+        obs::obs_property_list_add_int(panel, c"名前の札".as_ptr(), 1);
+        obs::obs_property_list_add_int(panel, c"名前と本文の帯".as_ptr(), 2);
+        obs::obs_property_list_add_int(panel, c"吹き出し（しっぽつき）".as_ptr(), 3);
     }
     obs::obs_properties_add_font(p, c"font".as_ptr(), c"文字".as_ptr());
     obs::obs_properties_add_int(p, c"width".as_ptr(), c"幅".as_ptr(), 100, draw::MAX_SIDE as i32, 10);

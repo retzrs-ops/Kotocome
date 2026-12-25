@@ -99,7 +99,7 @@ pub fn push(comment: Comment) {
 
 pub fn test_comment() {
     let n = VERSION.load(Ordering::Relaxed);
-    const LINES: [&str; 4] = ["テストのコメントです。", "こんばんは！今日も配信ありがとう", "草www", "長めのコメントを書くと、こんなふうに折り返して表示されます。読み上げは途中で切ります。"];
+    const LINES: [&str; 4] = ["テストのコメントです。", "こんばんは！今日も配信ありがとう :ねこ:", "草www 😀", "長めのコメントを書くと、こんなふうに折り返して表示されます。読み上げは途中で切ります。"];
     push(Comment {
         id: format!("test-{n}"),
         name: format!("テストさん{}", n % 3 + 1),
@@ -107,6 +107,7 @@ pub fn test_comment() {
         text: LINES[(n % 4) as usize].into(),
         owner: false,
         at: 0,
+        pics: vec![],
     });
 }
 

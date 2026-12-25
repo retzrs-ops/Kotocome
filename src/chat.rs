@@ -23,6 +23,8 @@ pub struct Comment {
     pub owner: bool,
     /// 書かれた時刻（1970年からのマイクロ秒）。
     pub at: u64,
+    /// チャンネル独自の絵文字：文の中の `:名前:` と、画像の URL（一番小さい物）
+    pub pics: Vec<(String, String)>,
 }
 
 fn agent() -> ureq::Agent {
@@ -139,36 +141,56 @@ impl Chat {
     }
 }
 
-fn runs(v: &Value) -> String {
+/// 絵文字の画像の URL。大きさの違う物があれば、一番小さい物を使う。
+fn thumb(emoji: &Value) -> Option<String> {
+    emoji["image"]["thumbnails"].as_array()?.iter()
+        .min_by_key(|t| t["width"].as_u64().unwrap_or(u64::MAX))
+        .and_then(|t| t["url"].as_str())
+        .map(String::from)
+}
+
+/// 文を作る。チャンネル独自の絵文字は `:名前:` の字にして、その画像の URL を `pics` に足す。
+fn runs(v: &Value, pics: &mut Vec<(String, String)>) -> String {
     if let Some(s) = v["simpleText"].as_str() {
         return s.into();
     }
     v["runs"].as_array().into_iter().flatten()
         .filter_map(|r| {
             // ふつうの絵文字は emojiId がその字そのもの。チャンネル独自の絵文字は長い番号なので :名前: にする
-            let emoji = r["emoji"]["emojiId"].as_str().filter(|id| id.chars().count() <= 8);
-            r["text"].as_str().or(emoji).or_else(|| r["emoji"]["shortcuts"][0].as_str()).or_else(|| r["emoji"]["emojiId"].as_str())
+            if let Some(text) = r["text"].as_str() {
+                return Some(text.to_string());
+            }
+            if let Some(id) = r["emoji"]["emojiId"].as_str().filter(|id| id.chars().count() <= 8) {
+                return Some(id.to_string());
+            }
+            let label = r["emoji"]["shortcuts"][0].as_str().or(r["emoji"]["emojiId"].as_str())?;
+            if let Some(url) = thumb(&r["emoji"]) {
+                pics.push((label.to_string(), url));
+            }
+            Some(label.to_string())
         })
         .collect()
 }
 
 fn comment(action: &Value) -> Option<Comment> {
     let (kind, r) = action["addChatItemAction"]["item"].as_object()?.iter().next()?;
+    let mut pics = Vec::new();
     let text = match kind.as_str() {
-        "liveChatTextMessageRenderer" | "liveChatPaidMessageRenderer" => runs(&r["message"]),
+        "liveChatTextMessageRenderer" | "liveChatPaidMessageRenderer" => runs(&r["message"], &mut pics),
         "liveChatPaidStickerRenderer" => String::new(),
-        "liveChatMembershipItemRenderer" => runs(&r["headerSubtext"]),
+        "liveChatMembershipItemRenderer" => runs(&r["headerSubtext"], &mut pics),
         _ => return None,
     };
     let owner = r["authorBadges"].as_array().into_iter().flatten()
         .any(|b| b["liveChatAuthorBadgeRenderer"]["icon"]["iconType"] == "OWNER");
     Some(Comment {
         id: r["id"].as_str()?.into(),
-        name: runs(&r["authorName"]),
+        name: runs(&r["authorName"], &mut Vec::new()),
         channel: r["authorExternalChannelId"].as_str().unwrap_or("").into(),
         text,
         owner,
         at: r["timestampUsec"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0),
+        pics,
     })
 }
 
@@ -211,6 +233,8 @@ impl Watcher {
         let Some(list) = chat.read()? else { return Ok(false) };
         for c in list {
             if (c.at == 0 || c.at >= self.since) && self.seen.is_new(&c.id) {
+                // 絵文字の画像は、文より先に取っておく（取れれば最初から絵で出る）
+                c.pics.iter().for_each(|(_, url)| crate::pic::prefetch(url));
                 out(c);
             }
         }
@@ -275,6 +299,17 @@ mod tests {
         let c = comment(&a).unwrap();
         assert_eq!((c.text.as_str(), c.owner, c.at, c.name.as_str()), ("草😀", true, 5, "名前"));
         assert!(comment(&json!({"removeChatItemAction": {}})).is_none());
+    }
+
+    #[test]
+    fn custom_emoji_keeps_smallest_image() {
+        let a = json!({"addChatItemAction": {"item": {"liveChatTextMessageRenderer": {
+            "id": "y", "timestampUsec": "7", "authorName": {"simpleText": "名前"},
+            "message": {"runs": [{"text": "やあ"}, {"emoji": {"emojiId": "UCabcdefghijklmnop", "shortcuts": [":_neko:"],
+                "image": {"thumbnails": [{"url": "https://yt3.ggpht.com/big", "width": 48}, {"url": "https://yt3.ggpht.com/small", "width": 24}]}}}]}}}}});
+        let c = comment(&a).unwrap();
+        assert_eq!(c.text, "やあ:_neko:");
+        assert_eq!(c.pics, vec![(":_neko:".to_string(), "https://yt3.ggpht.com/small".to_string())]);
     }
 
     #[test]

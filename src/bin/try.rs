@@ -1,5 +1,6 @@
 //! OBS なしで部品を確かめる。
 //!   kotocome-try draw <出力.png>
+//!   kotocome-try preview <出力フォルダ>（テンプレートごとのサンプル）
 //!   kotocome-try say <data フォルダ> <文> <出力.wav> [声]
 //!   kotocome-try chat <@チャンネル か 動画ID> <秒>
 #![allow(dead_code)]
@@ -7,6 +8,12 @@
 mod chat;
 #[path = "../draw.rs"]
 mod draw;
+#[path = "../pic.rs"]
+mod pic;
+#[path = "../emoji.rs"]
+mod emoji;
+#[path = "../theme.rs"]
+mod theme;
 #[path = "../voice/mod.rs"]
 mod voice;
 #[path = "../words.rs"]
@@ -74,6 +81,7 @@ fn main() -> Result<(), String> {
                 face: "Yu Gothic UI".into(), size: 32, bold: true, width: 600, height: 500,
                 name_color: [0x5E, 0xC2, 0xA0], text_color: [255; 3], outline_color: [0; 3], outline: 2,
                 back: [0, 0, 0, 128], bottom: true,
+                panel: draw::Panel::None, radius: 10, strip_color: [0x1A; 3], margin: 0, pattern: draw::Pattern::NONE,
             };
             let rows = [
                 row("これは入らない", "上にはみ出す分は出ない"),
@@ -108,6 +116,77 @@ fn main() -> Result<(), String> {
                 }
             }
             std::fs::write(arg(2)?, png(w, h, &rgba)).map_err(|e| e.to_string())?;
+        }
+        "preview" => {
+            // テンプレートごとのサンプルを、1つずつ PNG にする（OBS は使わない）
+            let dir = Path::new(arg(2)?);
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            for i in 1..theme::NAMES.len() {
+                let image = theme::sample(i as i64).ok_or("テンプレートがありません")?;
+                let (w, h) = (image.width, image.height);
+                let mut rgba = vec![0u8; (w * h * 4) as usize];
+                for y in 0..h {
+                    for x in 0..w {
+                        let p = &image.pixels[((y * w + x) * 4) as usize..][..4];
+                        let ground = if (x / 16 + y / 16) % 2 == 0 { 150u32 } else { 110 };
+                        let o = &mut rgba[((y * w + x) * 4) as usize..][..4];
+                        for c in 0..3 {
+                            o[c] = (p[2 - c] as u32 + ground * (255 - p[3] as u32) / 255).min(255) as u8;
+                        }
+                        o[3] = 255;
+                    }
+                }
+                let file = dir.join(format!("{:02}_{}.png", i, theme::NAMES[i]));
+                std::fs::write(&file, png(w, h, &rgba)).map_err(|e| e.to_string())?;
+                println!("{}", file.display());
+            }
+        }
+        "flow" => {
+            // 流れる表示の途中の位置を、テンプレートごとに PNG にする（行の絵を、左から 60px の所に置く）
+            let dir = Path::new(arg(2)?);
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            for i in [5i64, 6, 11, 12] {
+                let theme = theme::get(i).ok_or("テンプレートがありません")?;
+                let mut style = draw::Style {
+                    face: "Yu Gothic UI".into(), size: 32, bold: false, width: 560, height: 180,
+                    name_color: [0; 3], text_color: [255; 3], outline_color: [0; 3], outline: 0,
+                    back: [0, 0, 0, 0], bottom: false, panel: draw::Panel::None, radius: 0,
+                    strip_color: [0; 3], margin: 0, pattern: draw::Pattern::NONE,
+                };
+                theme::apply(&theme, &mut style);
+                let lines = [("やまだ", "流れている途中のコメントです"), ("@tanaka-xy1z", "草 😀 ★ 吹き出しの例")];
+                let (w, h) = (style.width, style.height);
+                let mut rgba = vec![0u8; (w * h * 4) as usize];
+                for y in 0..h {
+                    for x in 0..w {
+                        let ground = if (x / 16 + y / 16) % 2 == 0 { 150u32 } else { 110 };
+                        let o = &mut rgba[((y * w + x) * 4) as usize..][..4];
+                        o[..3].fill(ground as u8);
+                        o[3] = 255;
+                    }
+                }
+                let mut top = 6u32;
+                for (name, text) in lines {
+                    let line = draw::render_line(&style, name, text, &[]).ok_or("1行の描画に失敗")?;
+                    for y in 0..line.height {
+                        for x in 0..line.width {
+                            let (dx, dy) = (x + 60, y + top);
+                            if dx >= w || dy >= h {
+                                continue;
+                            }
+                            let p = &line.pixels[((y * line.width + x) * 4) as usize..][..4];
+                            let o = &mut rgba[((dy * w + dx) * 4) as usize..][..4];
+                            for c in 0..3 {
+                                o[c] = (p[2 - c] as u32 + o[c] as u32 * (255 - p[3] as u32) / 255).min(255) as u8;
+                            }
+                        }
+                    }
+                    top += line.height + 8;
+                }
+                let file = dir.join(format!("flow_{:02}_{}.png", i, theme::NAMES[i as usize]));
+                std::fs::write(&file, png(w, h, &rgba)).map_err(|e| e.to_string())?;
+                println!("{}", file.display());
+            }
         }
         "say" => {
             let dir = Path::new(arg(2)?);
